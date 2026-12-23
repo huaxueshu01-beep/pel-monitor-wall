@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#12171b">
+  <title>PEL监控室</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2312171b'/%3E%3Crect x='4' y='6' width='11' height='8' rx='1.5' fill='%239bc6ce'/%3E%3Crect x='17' y='6' width='11' height='8' rx='1.5' fill='%239bc6ce' opacity='.6'/%3E%3Crect x='4' y='17' width='11' height='8' rx='1.5' fill='%239bc6ce' opacity='.6'/%3E%3Crect x='17' y='17' width='11' height='8' rx='1.5' fill='%239bc6ce'/%3E%3C/svg%3E">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('pel-wall-theme');
+        document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+      } catch (e) {}
+      var m = document.querySelector('meta[name="theme-color"]');
+      if (m) m.setAttribute('content', document.documentElement.dataset.theme === 'light' ? '#eef2f5' : '#12171b');
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header>
+    <h1>PEL监控室</h1>
+    <span id="roomCount">0 路</span>
+    <nav aria-label="直播工具">
+      <button id="addToggle" class="panel-trigger" type="button" data-panel="add" aria-controls="toolPanel" aria-expanded="false">添加直播</button>
+      <button id="refreshAll" type="button" title="刷新所有直播，保留当前配置" disabled>全部刷新</button>
+      <button id="mixerToggle" class="panel-trigger" type="button" data-panel="mixer" aria-controls="toolPanel" aria-expanded="false">调音</button>
+      <button id="layoutToggle" class="panel-trigger" type="button" data-panel="layout" aria-controls="toolPanel" aria-expanded="false">画面调整</button>
+      <button id="themeToggle" type="button" title="切换浅色/深色主题" aria-label="切换浅色/深色主题">
+        <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+        <span id="themeLabel">浅色</span>
+      </button>
+      <button id="fullscreenAll" type="button">全屏</button>
+    </nav>
+    <p class="viewing-note"><strong>注意：</strong>受登录账号同时观看直播间数量限制，本页所有直播均以游客身份播放，不会增加亲密度。</p>
+    <section id="trafficNotice" class="traffic-notice" aria-labelledby="trafficNoticeTitle">
+      <div class="traffic-notice-copy">
+        <h2 id="trafficNoticeTitle">访问高峰提醒</h2>
+        <p>近期访问量较大，服务负载较高，部分直播可能加载失败或连接不稳定。加载失败可以尝试刷新；正在正常播放的直播建议不要刷新，以免重连失败。如果仍然无法加载，可以等明天再试，感谢大家的理解！</p>
+        <p>如遇浏览器兼容性问题，建议优先使用 Chrome 浏览器，可能会有所改善。</p>
+        <p>我正在努力优化服务，后续进展可关注我的抖音：<strong>抖音号 51701949939</strong>（暂时别发私信啦，实在回复不过来了）。</p>
+      </div>
+      <a class="traffic-notice-code" href="./douyin-follow.jpg" target="_blank" rel="noopener" aria-label="查看完整抖音码图片，可保存后扫码关注">
+        <img src="./douyin-follow.jpg" width="1125" height="1680" alt="岁岁平安的抖音码，抖音号 51701949939">
+      </a>
+      <button id="trafficNoticeClose" type="button" aria-label="关闭访问高峰提醒" title="关闭提示">×</button>
+    </section>
+  </header>
+
+  <main id="workspace" aria-label="直播工作区">
+    <section id="grid" class="wall-grid" aria-live="polite"></section>
+    <section id="emptyState" class="empty-state" aria-hidden="true"></section>
+  </main>
+
+  <div id="panelBackdrop" class="panel-backdrop" aria-hidden="true" hidden></div>
+  <aside id="toolPanel" class="tool-panel" aria-labelledby="panelTitle" hidden>
+    <div class="tool-panel-head">
+      <h2 id="panelTitle"></h2>
+      <button id="panelClose" type="button" aria-label="关闭面板">×</button>
+    </div>
+    <div id="historyPanel" class="tool-panel-body" hidden>
+      <form id="add-form" aria-label="添加直播间">
+        <input id="roomInput" autocomplete="off" placeholder="粘贴直播链接、分享文案或房间号" aria-label="直播间链接、分享文案或房间号" aria-describedby="roomInputHint">
+        <p id="roomInputHint" class="add-input-hint">支持抖音、斗鱼、虎牙、快手 · 纯数字默认抖音</p>
+        <button id="addRoom" class="primary" type="submit">添加</button>
+        <button id="clearInput" type="button" title="只清空输入框，不关闭直播间" aria-label="清空输入框">清空</button>
+      </form>
+      <nav class="platform-directory" aria-labelledby="platformDirectoryLabel">
+        <span id="platformDirectoryLabel">寻找主播</span>
+        <div class="platform-directory-links">
+          <a href="https://live.douyin.com/" target="_blank" rel="noopener noreferrer" aria-label="抖音直播频道（新标签页）">抖音 <span aria-hidden="true">↗</span></a>
+          <a href="https://live.kuaishou.com/" target="_blank" rel="noopener noreferrer" aria-label="快手直播频道（新标签页）">快手 <span aria-hidden="true">↗</span></a>
+          <a href="https://www.douyu.com/directory/all" target="_blank" rel="noopener noreferrer" aria-label="斗鱼直播频道（新标签页）">斗鱼 <span aria-hidden="true">↗</span></a>
+          <a href="https://www.huya.com/l" target="_blank" rel="noopener noreferrer" aria-label="虎牙直播频道（新标签页）">虎牙 <span aria-hidden="true">↗</span></a>
+        </div>
+      </nav>
+      <div class="history-panel-toolbar"><span>最近观看</span><button id="clearHistory" type="button">清除全部</button></div>
+      <div id="historyList" class="history-side-list"></div>
+    </div>
+    <div id="mixerPanel" class="tool-panel-body" hidden>
+      <div class="mixer-master">
+        <div class="mixer-master-top"><strong>整体音量</strong></div>
+        <div class="mixer-master-controls">
+          <input id="master-range" type="range" min="0" max="100" step="1" value="100" aria-label="整体音量">
+          <input id="master-number" type="number" min="0" max="100" step="1" value="100" aria-label="整体音量百分比">
+          <button id="master-mute" type="button">全部开声</button>
+        </div>
+        <p>自由调节每路音量，整体音量统一控制大小。音量为 0 或静音时该路画面暂停发声。</p>
+      </div>
+      <div id="mixerList" class="mixer-list"></div>
+    </div>
+    <div id="layoutMenu" class="tool-panel-body" hidden>
+      <label class="titles-toggle"><input id="titlesToggle" type="checkbox" checked aria-controls="grid"><span>展示标题栏</span></label>
+      <div id="layoutMenuLabel" class="layout-menu-label">每行显示</div>
+      <div id="layoutCustomStatus" class="layout-custom-status" role="status" hidden>当前为手动布局；恢复自动排列后，会从左上角开始依次填充。</div>
+      <div class="layout-options" role="group" aria-label="每行显示">
+        <button type="button" data-columns="0">自动排列</button>
+        <button type="button" data-columns="1">1 格</button>
+        <button type="button" data-columns="2">2 格</button>
+        <button type="button" data-columns="3">3 格</button>
+        <button type="button" data-columns="4">4 格</button>
+      </div>
+      <button id="compactLayout" type="button">恢复左上自动排列（保留大小）</button>
+    </div>
+  </aside>
+
+  <div id="updateNotice" class="update-notice" role="alert" hidden>
+    <span>LiveWall 已更新，当前页面可能无法正常解析直播。请刷新页面，已添加的直播间会保留。</span>
+    <button type="button" id="updateReload">刷新页面</button>
+  </div>
+  <footer>
+    <span id="notice" role="status" aria-live="polite">拖动标题栏左侧手柄自由排布，靠近边缘自动吸附 · 点击主播信息打开原站 · 轻点画面显示操作 · 拖动右下角调整大小</span>
+    <a class="contact-link" href="mailto:kellyyang0704@163.com">反馈联系：kellyyang0704@163.com</a>
+  </footer>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
