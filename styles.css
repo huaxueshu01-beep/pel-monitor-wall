@@ -19,10 +19,6 @@
   --error: #eaa994;
   --hover: #2b3942;
   --hover-soft: #ffffff0d;
-  --notice-bg: #2a241c;
-  --notice-line: #6b533b;
-  --notice-text: #e9dfd2;
-  --notice-title: #f4c889;
   --note-strong: #c6b89c;
   --status-live: #a8ccba;
   --status-dot: #d98f7b;
@@ -62,10 +58,6 @@
   --error: #b83f2a;
   --hover: #e5edf1;
   --hover-soft: #0e74840d;
-  --notice-bg: #fff8ec;
-  --notice-line: #e9c68c;
-  --notice-text: #4a3a24;
-  --notice-title: #a8640c;
   --note-strong: #925e18;
   --status-live: #1c7a55;
   --status-dot: #d9534f;
@@ -168,39 +160,6 @@ header nav .panel-trigger[aria-expanded="true"] {
   font-size: 11px; line-height: 1.6;
 }
 .viewing-note strong { color: var(--note-strong); font-weight: 500; }
-
-/* 访问高峰提醒 */
-.traffic-notice {
-  grid-column: 1 / -1;
-  display: flex; align-items: center; gap: 14px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--notice-line);
-  border-radius: 7px;
-  background: var(--notice-bg);
-  color: var(--notice-text);
-}
-.traffic-notice-copy { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; }
-.traffic-notice h2 { margin: 0 0 4px; font-size: 14px; color: var(--notice-title); }
-.traffic-notice p { margin: 3px 0; }
-.traffic-notice strong { color: var(--notice-title); font-weight: 600; white-space: nowrap; }
-.traffic-notice-code {
-  position: relative; display: block; flex: 0 0 auto;
-  width: 112px; aspect-ratio: 1;
-  overflow: hidden; border-radius: 6px; background: #b18d64;
-}
-.traffic-notice-code img {
-  position: absolute; top: -28.5%; left: -23.53%;
-  width: 147.06%; height: auto; max-width: none;
-}
-#trafficNoticeClose {
-  align-self: flex-start; flex: 0 0 auto;
-  width: 36px; height: 36px; padding: 0;
-  border-color: transparent;
-  color: var(--notice-text);
-  font-size: 24px; line-height: 1;
-}
-#trafficNoticeClose:hover { background: var(--hover-soft); color: var(--text); }
 
 /* ============ 工作区 ============ */
 #workspace {
@@ -653,29 +612,21 @@ body.dragging .video-wrap { pointer-events: none; }
   header nav button { justify-content: center; font-size: 11px; padding: 6px 2px; min-width: 0; min-height: 36px; }
   #themeToggle span { display: none; }
   .viewing-note { grid-row: 3; font-size: 10px; line-height: 1.45; }
-  .traffic-notice { gap: 8px; padding: 8px; }
-  .traffic-notice-copy { font-size: 12px; }
-  .traffic-notice-code { width: 100px; }
-  #trafficNoticeClose { width: 34px; height: 34px; }
   footer { justify-content: flex-start; gap: 2px 8px; font-size: 10px; }
 }
 @media (max-width: 310px) {
   header nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .platform-directory-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .traffic-notice-code { width: 82px; }
-  .traffic-notice-copy { font-size: 11px; }
 }
 @media (max-height: 450px) and (min-width: 560px) {
   header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 8px; padding-top: max(5px, env(safe-area-inset-top, 0px)); padding-bottom: 5px; }
   header nav { grid-column: 3; grid-row: 1; display: flex; flex-wrap: nowrap; justify-content: flex-end; gap: 5px; margin-left: auto; }
   .viewing-note { grid-row: 2; font-size: 10px; line-height: 1.35; }
   header h1 { font-size: 18px; letter-spacing: 1px; }
-  .traffic-notice-code { width: 76px; }
-  .traffic-notice { padding: 5px 8px; }
 }
 .wall-page-fullscreen header { grid-template-columns: minmax(0, 1fr); gap: 0; padding-bottom: 5px; }
 .wall-page-fullscreen header h1, .wall-page-fullscreen header #roomCount,
-.wall-page-fullscreen .viewing-note, .wall-page-fullscreen .traffic-notice,
+.wall-page-fullscreen .viewing-note,
 .wall-page-fullscreen footer { display: none; }
 .wall-page-fullscreen header nav { grid-column: 1; grid-row: 1; width: 100%; margin: 0; }
 .wall-page-fullscreen .tool-panel { top: var(--header-height); }

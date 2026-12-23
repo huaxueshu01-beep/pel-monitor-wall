@@ -24,7 +24,6 @@
     rooms: 'pel-wall-rooms-v2',
     history: 'pel-wall-history-v2',
     settings: 'pel-wall-settings-v2',
-    notice: 'pel-traffic-notice-20261222',
   };
 
   const DOM = {
@@ -56,8 +55,6 @@
     fullscreenAll: $('#fullscreenAll'),
     themeToggle: $('#themeToggle'),
     themeLabel: $('#themeLabel'),
-    trafficNotice: $('#trafficNotice'),
-    trafficNoticeClose: $('#trafficNoticeClose'),
     updateNotice: $('#updateNotice'),
     updateReload: $('#updateReload'),
     toast: $('#toast'),
@@ -120,14 +117,6 @@
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
   applyTheme(document.documentElement.dataset.theme || 'dark');
-
-  /* ============ 访问高峰提醒 ============ */
-  try { DOM.trafficNotice.hidden = sessionStorage.getItem(STORE.notice) === 'closed'; } catch {}
-  DOM.trafficNoticeClose.addEventListener('click', event => {
-    event.stopPropagation();
-    DOM.trafficNotice.hidden = true;
-    try { sessionStorage.setItem(STORE.notice, 'closed'); } catch {}
-  });
 
   /* ============ 链接与房间号解析 ============ */
   function parseRoomInput(raw) {
