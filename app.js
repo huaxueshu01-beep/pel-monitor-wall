@@ -96,7 +96,7 @@
     LS.set(STORE.rooms, state.tiles.map(t => ({
       key: t.key, platform: t.platform, room: t.room,
       name: t.name, x: t.x, y: t.y, width: t.width,
-      volume: t.volume, muted: t.muted,
+      volume: t.volume, muted: t.muted, appUrl: t.appUrl || '',
     })));
   }
   function persistHistory() {
@@ -494,13 +494,73 @@
     if (btn) btn.title = v.paused ? '播放' : '暂停';
   }
 
+  function applyExpandedRef(tile, data) {
+    const platform = data.platform;
+    const room = data.room;
+    tile.platform = platform;
+    tile.room = room;
+    tile.key = `${platform}:${room}`;
+    tile.officialUrl = officialUrl(platform, room);
+    // 抖音短链展开到 webcast.amemv.com/webcast/reflow/... 时，后端需用 app 接口解析
+    tile.appUrl = /reflow\//.test(data.final_url || '') ? data.final_url : '';
+    tile.shortUrl = '';
+    tile.expanded = true;
+    if (tile.el) {
+      tile.el.dataset.key = tile.key;
+      const anchor = $('.anchor-link', tile.el);
+      const link = $('.interaction-link', tile.el);
+      if (anchor) anchor.href = tile.officialUrl;
+      if (link) link.href = tile.officialUrl;
+      const roomName = $('.room-name', tile.el);
+      if (roomName) roomName.textContent = `${PLATFORM_LABELS[platform] || ''} · 房间 ${room}`;
+      const avatar = $('.avatar-fallback', tile.el);
+      if (avatar) avatar.textContent = PLATFORM_SHORT[platform] || '播';
+    }
+    if (state.openPanel === 'mixer') renderMixer();
+    persistRooms();
+  }
+
+  async function expandTileShortLink(tile) {
+    const shortUrl = tile.shortUrl
+      || (tile.platform === 'douyin' && !/^\d{4,20}$/.test(tile.room) ? `https://v.douyin.com/${tile.room}/` : '');
+    if (!shortUrl) return true;
+    setStatus(tile, '展开短链');
+    clearError(tile);
+    setLoader(tile, true);
+    try {
+      const res = await fetch(`/api/expand?url=${encodeURIComponent(shortUrl)}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (data.error || !data.platform || !data.room) {
+        setStatus(tile, '短链失效');
+        showError(tile, data.error || '短链无法展开，请复制直播间页面地址（如 live.douyin.com/房间号）');
+        setLoader(tile, false);
+        return false;
+      }
+      applyExpandedRef(tile, data);
+      return true;
+    } catch (e) {
+      setStatus(tile, '短链失效');
+      showError(tile, '短链展开失败：' + String(e.message || e).slice(0, 60));
+      setLoader(tile, false);
+      return false;
+    }
+  }
+
   async function resolveTile(tile, refresh = false) {
     clearTimeout(tile.retryTimer);
     setStatus(tile, '解析中');
     clearError(tile);
     setLoader(tile, true);
+    // 短链先展开为真实房间号，再交给解析接口
+    if (!tile.expanded && (tile.shortUrl || (tile.platform === 'douyin' && !/^\d{4,20}$/.test(tile.room)))) {
+      const ok = await expandTileShortLink(tile);
+      if (!ok) return false;
+      setStatus(tile, '解析中');
+      setLoader(tile, true);
+    }
     const params = new URLSearchParams({ platform: tile.platform, room: tile.room });
     if (tile.session) params.set('session', tile.session);
+    if (tile.appUrl) params.set('url', tile.appUrl);
     if (refresh) params.set('refresh', '1');
     try {
       const res = await fetch(`/api/resolve?${params}`, { cache: 'no-store' });
@@ -516,6 +576,14 @@
       tile.streams = (data.streams || []).filter(s => !(s.type === 'hls' && s.url.startsWith('http://')));
       if (data.anchor_name) $('.anchor-name', tile.el).textContent = data.anchor_name;
       if (data.title) $('.room-name', tile.el).textContent = String(data.title).slice(0, 60);
+      if (data.official_url && data.official_url !== tile.officialUrl) {
+        tile.officialUrl = data.official_url;
+        const anchor = $('.anchor-link', tile.el);
+        const link = $('.interaction-link', tile.el);
+        if (anchor) anchor.href = tile.officialUrl;
+        if (link) link.href = tile.officialUrl;
+        persistRooms();
+      }
       tile.name = data.anchor_name || tile.name;
       updateQualitySelect(tile);
       const chosen = pickStream(tile);
@@ -1113,6 +1181,7 @@
           muted: Boolean(r.muted),
           el: null, video: null, engine: null,
           streams: [], selected: null, ready: false, playing: false,
+          appUrl: r.appUrl || '',
         };
         state.tiles.push(tile);
         DOM.grid.appendChild(createTileElement(tile));
