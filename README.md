@@ -32,4 +32,4 @@ python server.py
 - 服务监听环境变量 `PORT`（默认 3000）并绑定 `0.0.0.0`。
 - Render 免费实例 15 分钟无访问会休眠，再次打开冷启动约 30–60 秒；正在观看期间不会休眠。
 - 抖音 / 快手对海外 IP 有风控，Render 节点上部分房间可能解析失败；斗鱼 / 虎牙一般可用。
-- 项目需要 Python 3.10+；Render 通过 `render.yaml` 里的 `PYTHON_VERSION=3.11.9` 指定版本。`.python-version` 写的是 `system`（让 WorkBuddy 云端 pyenv 使用默认 Python，避免找不到固定版本导致安装失败）。
+- 项目需要 Python 3.10+；Render 通过 `render.yaml` 里的 `PYTHON_VERSION=3.11.9` 指定版本。`.python-version` 写的是 `3.11.1`（WorkBuddy 云端 pyenv 已安装的版本；写不存在的版本号会导致安装失败）。
