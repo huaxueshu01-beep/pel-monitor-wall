@@ -15,6 +15,8 @@
 
   const PLATFORM_LABELS = { douyin: '抖音', douyu: '斗鱼', huya: '虎牙', kuaishou: '快手' };
   const PLATFORM_SHORT = { douyin: '抖', douyu: '斗', huya: '虎', kuaishou: '快' };
+  // 平台 CSP frame-ancestors 白名单实测：仅斗鱼/虎牙允许第三方网页内嵌官方直播间
+  const CAN_EMBED = { douyu: true, huya: true, douyin: false, kuaishou: false };
   const GAP = 10;
   const MIN_WIDTH = 260;
   const MAX_HISTORY = 40;
@@ -264,30 +266,42 @@
   }
 
   /* ============ 卡片渲染 ============ */
+  // 静音只切换音频状态提示，绝不移除 iframe / 关闭画面
+  function updateAudioUI(tile) {
+    const badge = $('.status-badge', tile.el);
+    const muteBtn = $('[data-act="mute"]', tile.el);
+    const audible = isAudible(tile);
+    if (muteBtn) muteBtn.textContent = tile.muted ? '开声' : '静音';
+    if (badge && tile.frame) {
+      badge.textContent = audible ? 'LIVE' : 'LIVE · 静音';
+      badge.className = 'status-badge live';
+    }
+  }
+
   function renderStage(tile) {
     const stage = $('.video-stage', tile.el);
     const badge = $('.status-badge', tile.el);
     if (!stage) return;
     tile.frame = null;
 
-    const audible = isAudible(tile);
     const src = embedUrl(tile);
     const platformName = PLATFORM_LABELS[tile.platform] || '直播间';
 
-    // 静音时暂停内嵌页发声，并从画面移除 iframe，实现真实静音
-    if (!audible) {
-      const masterOff = state.masterMuted || state.masterVolume === 0;
+    // 平台禁止第三方嵌入时，直接给出快捷跳转入口，避免浏览器显示「拒绝连接」错误页
+    if (!CAN_EMBED[tile.platform]) {
       stage.innerHTML = `
-        <div class="stage-muted">
-          <span>${masterOff ? '整体音量已关闭' : '该路已静音'}</span>
-          <button type="button" data-act="unmute">恢复声音</button>
+        <div class="stage-fallback">
+          <div class="stage-icon">↗</div>
+          <strong>${escapeHtml(platformName)}限制内嵌播放</strong>
+          <span>${escapeHtml(platformName)}官方禁止被其他网页直接嵌入，点击下方按钮在新标签页打开官方直播间观看。</span>
+          <a href="${escapeHtml(tile.officialUrl)}" target="_blank" rel="noopener noreferrer">打开${escapeHtml(platformName)}直播间 ↗</a>
         </div>`;
-      badge.textContent = 'MUTED';
+      badge.textContent = '原站观看';
       badge.className = 'status-badge';
       return;
     }
 
-    // 所有平台统一内嵌官方直播页；「打开原站」在控制条作为快捷跳转键
+    // 可嵌入的平台统一内嵌官方直播页；静音不影响画面渲染
     stage.innerHTML = '';
     const iframe = document.createElement('iframe');
     iframe.src = src;
@@ -297,8 +311,7 @@
     iframe.loading = 'eager';
     stage.appendChild(iframe);
     tile.frame = iframe;
-    badge.textContent = 'LIVE';
-    badge.className = 'status-badge live';
+    updateAudioUI(tile);
   }
 
   function createTileElement(tile) {
@@ -317,10 +330,10 @@
             <span class="room-name"></span>
           </span>
         </a>
-        <button class="refresh" type="button" title="刷新此路" aria-label="刷新此路">
+        <button class="refresh" type="button" data-act="refresh" title="刷新此路" aria-label="刷新此路">
           <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
-        <button class="close" type="button" title="关闭此路" aria-label="关闭此路">×</button>
+        <button class="close" type="button" data-act="remove" title="关闭此路" aria-label="关闭此路">×</button>
       </div>
       <div class="video-wrap" tabindex="0">
         <div class="video-stage"></div>
@@ -367,7 +380,7 @@
     DOM.grid.hidden = state.tiles.length === 0;
     DOM.empty.innerHTML = state.tiles.length ? '' : `
       <strong>监控室还没有直播</strong>
-      <span>点击右上角「添加直播」，粘贴直播链接、分享文案或房间号<br>所有直播间默认内嵌官方页同屏播放，点「打开原站 ↗」可快捷跳转</span>
+      <span>点击右上角「添加直播」，粘贴直播链接、分享文案或房间号<br>斗鱼 / 虎牙可直接内嵌同屏播放；抖音 / 快手官方限制嵌入，点卡片内按钮或「打开原站 ↗」跳转观看</span>
       <div class="empty-actions">
         <button type="button" class="primary" data-empty="add">添加直播</button>
         <button type="button" data-empty="demo">载入示例（斗鱼 LOL 官方）</button>
@@ -489,11 +502,10 @@
 
   function setTileVolume(tile, value, fromMixer = false) {
     const v = clamp(Math.round(Number(value) || 0), 0, 100);
-    const wasAudible = isAudible(tile);
     tile.volume = v;
     tile.muted = v === 0;
-    if (isAudible(tile) !== wasAudible) renderStage(tile);
-    updateTileText(tile);
+    // 只更新音频状态提示，绝不重建 iframe、不关闭画面
+    updateAudioUI(tile);
     if (fromMixer) {
       const row = DOM.mixerList.querySelector(`[data-mixer="${CSS.escape(tile.key)}"]`);
       if (row) {
@@ -570,14 +582,20 @@
   });
 
   /* ============ 调音交互 ============ */
+  // 内嵌官方页的音频由直播平台自身控制，浏览器不允许跨域静音 iframe 内的声音；
+  // 这里的音量/静音仅作状态标记，不会关闭或重载画面。
+  let audioHintShown = false;
+  function showAudioHint() {
+    if (audioHintShown) return;
+    audioHintShown = true;
+    toast('内嵌官方页的声音请在画面内官方播放器的音量处调节，本页静音不会关闭画面');
+  }
   function applyMasterVolume(value) {
-    const before = new Map(state.tiles.map(t => [t.key, isAudible(t)]));
     state.masterVolume = clamp(Math.round(Number(value) || 0), 0, 100);
     state.masterMuted = false;
     updateMasterUI();
-    state.tiles.forEach(tile => {
-      if (before.get(tile.key) !== isAudible(tile)) renderStage(tile);
-    });
+    state.tiles.forEach(updateAudioUI);
+    showAudioHint();
     saveSettings();
   }
   DOM.masterRange.addEventListener('input', () => applyMasterVolume(DOM.masterRange.value));
@@ -585,7 +603,8 @@
   DOM.masterMute.addEventListener('click', () => {
     state.masterMuted = !state.masterMuted;
     updateMasterUI();
-    state.tiles.forEach(renderStage);
+    state.tiles.forEach(updateAudioUI);
+    showAudioHint();
     saveSettings();
   });
   DOM.mixerList.addEventListener('input', e => {
@@ -662,12 +681,11 @@
         saveSettings();
       }
       setTileVolume(tile, tile.volume || 100, true);
-      state.tiles.forEach(renderStage);
       return;
     }
     if (act === 'refresh') { renderStage(tile); toast('已刷新该路'); return; }
     if (act === 'remove') { removeTile(tile); return; }
-    if (act === 'mute') { setTileVolume(tile, tile.muted ? 100 : 0, true); return; }
+    if (act === 'mute') { setTileVolume(tile, tile.muted ? 100 : 0, true); showAudioHint(); return; }
     if (act === 'fullscreen') {
       if (document.fullscreenElement === tile.el) {
         document.exitFullscreen?.().catch(() => {});

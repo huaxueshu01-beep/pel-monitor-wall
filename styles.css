@@ -279,14 +279,28 @@ header nav .panel-trigger[aria-expanded="true"] {
   border: 0; display: block;
   background: var(--video-bg);
 }
-.stage-muted {
-  position: absolute; inset: 0; z-index: 2;
+.stage-fallback {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 8px;
-  background: #050709ee; color: #cfe3e8;
-  font-size: 12px; text-align: center;
+  gap: 9px; width: 100%; height: 100%; padding: 20px;
+  background: radial-gradient(circle at 50% 35%, #18252b, #050709 72%);
+  color: #cfe3e8; text-align: center;
 }
-.stage-muted button { color: #9bc6ce; border-color: #9bc6ce66; font-size: 11px; }
+.stage-fallback .stage-icon {
+  display: grid; place-items: center;
+  width: 48px; height: 48px; border-radius: 50%;
+  border: 1px solid #9bc6ce55; color: #9bc6ce;
+  font-size: 22px;
+}
+.stage-fallback strong { font-size: 14px; font-weight: 600; }
+.stage-fallback span { font-size: 11px; color: #8fa6ae; max-width: 320px; line-height: 1.6; }
+.stage-fallback a {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-top: 2px; padding: 6px 14px;
+  border: 1px solid #9bc6ce; border-radius: 5px;
+  background: #9bc6ce1f; color: #d8f1f5;
+  font-size: 12px; text-decoration: none;
+}
+.stage-fallback a:hover { background: #9bc6ce38; }
 .status-badge {
   position: absolute; top: 8px; left: 8px; z-index: 3;
   padding: 3px 6px; border-radius: 3px;
