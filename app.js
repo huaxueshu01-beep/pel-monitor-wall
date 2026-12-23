@@ -1,4 +1,4 @@
-/* PEL监控室 — 从零重写的纯静态直播墙 */
+/* PEL监控室 — 后端解析裸流 + mpegts.js 同屏播放 */
 (() => {
   'use strict';
 
@@ -15,8 +15,6 @@
 
   const PLATFORM_LABELS = { douyin: '抖音', douyu: '斗鱼', huya: '虎牙', kuaishou: '快手' };
   const PLATFORM_SHORT = { douyin: '抖', douyu: '斗', huya: '虎', kuaishou: '快' };
-  // 平台 CSP frame-ancestors 白名单实测：仅斗鱼/虎牙允许第三方网页内嵌官方直播间
-  const CAN_EMBED = { douyu: true, huya: true, douyin: false, kuaishou: false };
   const GAP = 10;
   const MIN_WIDTH = 260;
   const MAX_HISTORY = 40;
@@ -73,6 +71,7 @@
     manualLayout: false,
     openPanel: null,
     toastTimer: 0,
+    autoplayUnlocked: false,
   };
 
   /* ============ 工具 ============ */
@@ -201,15 +200,9 @@
     }[platform] || '';
   }
 
-  function embedUrl(tile) {
-    if (tile.shortUrl) return tile.shortUrl;
-    let url = tile.officialUrl;
-    if (tile.platform === 'douyu') url += (url.includes('?') ? '&' : '?') + 'rid=' + encodeURIComponent(tile.room);
-    return url;
-  }
-
+  // 浏览器自动播放策略：页面未发生用户交互前必须静音播放，首次交互后再恢复声音
   function isAudible(tile) {
-    return !tile.muted && !state.masterMuted && tile.volume > 0 && state.masterVolume > 0;
+    return state.autoplayUnlocked && !tile.muted && !state.masterMuted && tile.volume > 0 && state.masterVolume > 0;
   }
 
   /* ============ 布局计算 ============ */
@@ -265,53 +258,292 @@
     document.body.classList.toggle('titles-hidden', !state.titlesVisible);
   }
 
-  /* ============ 卡片渲染 ============ */
-  // 静音只切换音频状态提示，绝不移除 iframe / 关闭画面
-  function updateAudioUI(tile) {
+  /* ============ 流播放（mpegts.js + video） ============ */
+  function setStatus(tile, text, live = false) {
     const badge = $('.status-badge', tile.el);
+    if (!badge) return;
+    badge.textContent = text;
+    badge.className = 'status-badge' + (live ? ' live' : '');
+  }
+  function showError(tile, message) {
+    const err = $('.tile-error', tile.el);
+    if (!err) return;
+    err.textContent = message;
+    err.hidden = false;
+  }
+  function clearError(tile) {
+    const err = $('.tile-error', tile.el);
+    if (err) err.hidden = true;
+  }
+  function setLoader(tile, visible) {
+    const loader = $('.video-loader', tile.el);
+    if (loader) loader.hidden = !visible;
+  }
+
+  // 将音量/静音真正作用到 <video> 上：静音保留画面，只关声音
+  function applyAudio(tile) {
+    const v = tile.video;
+    if (v) {
+      const audible = isAudible(tile);
+      v.muted = !audible;
+      v.volume = clamp((tile.volume / 100) * (state.masterVolume / 100), 0, 1);
+    }
+    updateAudioUI(tile);
+  }
+
+  function updateAudioUI(tile) {
     const muteBtn = $('[data-act="mute"]', tile.el);
-    const audible = isAudible(tile);
     if (muteBtn) muteBtn.textContent = tile.muted ? '开声' : '静音';
-    if (badge && tile.frame) {
-      badge.textContent = audible ? 'LIVE' : 'LIVE · 静音';
-      badge.className = 'status-badge live';
+    if (tile.playing) setStatus(tile, isAudible(tile) ? 'LIVE' : 'LIVE · 静音', true);
+  }
+
+  function stopPlayer(tile) {
+    clearTimeout(tile.retryTimer);
+    clearTimeout(tile.stableTimer);
+    clearTimeout(tile.reloadTimer);
+    const engine = tile.engine;
+    tile.engine = null;
+    if (engine) {
+      try { engine.destroy(); } catch {}
+    }
+    if (tile.video) {
+      try { tile.video.pause(); tile.video.removeAttribute('src'); tile.video.load(); } catch {}
+    }
+    tile.ready = false;
+    tile.playing = false;
+    tile.selected = null;
+  }
+
+  function updateQualitySelect(tile) {
+    const sel = $('.quality-select', tile.el);
+    if (!sel) return;
+    if (!tile.streams.length) {
+      sel.innerHTML = '<option>等待解析</option>';
+      sel.disabled = true;
+      return;
+    }
+    sel.disabled = false;
+    sel.innerHTML = tile.streams.map((s, i) =>
+      `<option value="${i}">${escapeHtml(s.quality || 'FLV')} · ${escapeHtml(s.type.toUpperCase())}</option>`
+    ).join('');
+    sel.value = String(tile.selected || 0);
+  }
+
+  function pickStream(tile) {
+    const list = tile.streams || [];
+    const flv = list.find(s => s.type === 'flv');
+    return flv || list[0] || null;
+  }
+
+  // 播放失败（多为自动播放策略拦截带声音的视频）时，退回静音播放保证画面先出来
+  function safePlay(v, engine) {
+    const fallbackMuted = () => {
+      if (!v.muted) {
+        v.muted = true;
+        try { v.play().catch(() => {}); } catch {}
+      }
+    };
+    try {
+      if (engine && typeof engine.play === 'function') {
+        const p = engine.play();
+        if (p && typeof p.catch === 'function') p.catch(fallbackMuted);
+      } else {
+        const p = v.play();
+        if (p && typeof p.catch === 'function') p.catch(fallbackMuted);
+      }
+    } catch {
+      try { v.play().catch(fallbackMuted); } catch {}
     }
   }
 
-  function renderStage(tile) {
-    const stage = $('.video-stage', tile.el);
-    const badge = $('.status-badge', tile.el);
-    if (!stage) return;
-    tile.frame = null;
+  // 虎牙等平台的 FLV 是分段短连接：数据下载完时播放器还有缓冲，
+  // 等缓冲快播完再重新解析续播，避免每段数据刚到就重建播放器导致卡住。
+  function scheduleResume(tile, engine, v) {
+    clearTimeout(tile.reloadTimer);
+    const tick = () => {
+      if (tile.engine !== engine || tile.video !== v) return;
+      const b = v.buffered;
+      const end = b.length ? b.end(b.length - 1) : 0;
+      const remaining = end - v.currentTime;
+      if (v.ended || (end > 0 && remaining <= 0.6)) {
+        const reloads = tile.reloadCount || 0;
+        if (reloads >= 30) {
+          showError(tile, '直播流多次中断，请点击刷新重试');
+          setStatus(tile, '已停止');
+          setLoader(tile, false);
+          return;
+        }
+        tile.reloadCount = reloads + 1;
+        resolveTile(tile, true).then(ok => { if (!ok) setLoader(tile, false); });
+        return;
+      }
+      tile.reloadTimer = setTimeout(tick, 400);
+    };
+    tick();
+  }
 
-    const src = embedUrl(tile);
-    const platformName = PLATFORM_LABELS[tile.platform] || '直播间';
+  function streamSrc(stream, useProxy) {
+    if (useProxy && stream.proxy) return stream.proxy;
+    // 混合内容（http 流）在 https 页面会被浏览器拦截，自动走同源代理
+    if (stream.url.startsWith('http://') && stream.proxy) return stream.proxy;
+    return stream.url;
+  }
 
-    // 平台禁止第三方嵌入时，直接给出快捷跳转入口，避免浏览器显示「拒绝连接」错误页
-    if (!CAN_EMBED[tile.platform]) {
-      stage.innerHTML = `
-        <div class="stage-fallback">
-          <div class="stage-icon">↗</div>
-          <strong>${escapeHtml(platformName)}限制内嵌播放</strong>
-          <span>${escapeHtml(platformName)}官方禁止被其他网页直接嵌入，点击下方按钮在新标签页打开官方直播间观看。</span>
-          <a href="${escapeHtml(tile.officialUrl)}" target="_blank" rel="noopener noreferrer">打开${escapeHtml(platformName)}直播间 ↗</a>
-        </div>`;
-      badge.textContent = '原站观看';
-      badge.className = 'status-badge';
+  function loadStream(tile, stream, useProxy = false) {
+    stopPlayer(tile);
+    const v = tile.video;
+    if (!v) return;
+    const usingProxy = useProxy || (stream.url.startsWith('http://') && !!stream.proxy);
+    const src = streamSrc(stream, usingProxy);
+    tile.selected = tile.streams.indexOf(stream);
+    setStatus(tile, usingProxy ? '代理连接中' : '连接中');
+    clearError(tile);
+    setLoader(tile, true);
+    tile.ready = true;
+    tile.el.classList.remove('is-paused');
+    applyAudio(tile);
+
+    const onPlaying = () => {
+      tile.playing = true;
+      setLoader(tile, false);
+      setStatus(tile, isAudible(tile) ? 'LIVE' : 'LIVE · 静音', true);
+      // 稳定播放 3 秒后重置续播计数
+      clearTimeout(tile.stableTimer);
+      tile.stableTimer = setTimeout(() => {
+        if (tile.video === v && tile.playing) tile.reloadCount = 0;
+      }, 3000);
+    };
+    v.addEventListener('playing', onPlaying, { once: true });
+    // 兜底：个别流不触发 playing 时也要收起加载圈
+    setTimeout(() => { if (tile.video === v) setLoader(tile, false); }, 6000);
+
+    if (stream.type === 'hls') {
+      if (usingProxy) {
+        showError(tile, 'HLS 线路不支持代理，请切换其他清晰度');
+        setLoader(tile, false);
+        return;
+      }
+      if (!v.canPlayType('application/vnd.apple.mpegurl')) {
+        showError(tile, '当前浏览器不支持 HLS 播放');
+        setLoader(tile, false);
+        return;
+      }
+      v.src = src;
+      v.load();
+      safePlay(v);
       return;
     }
 
-    // 可嵌入的平台统一内嵌官方直播页；静音不影响画面渲染
-    stage.innerHTML = '';
-    const iframe = document.createElement('iframe');
-    iframe.src = src;
-    iframe.title = `${platformName} · ${tile.name}`;
-    iframe.allow = 'autoplay; fullscreen; encrypted-media; microphone; camera; display-capture';
-    iframe.referrerPolicy = 'no-referrer';
-    iframe.loading = 'eager';
-    stage.appendChild(iframe);
-    tile.frame = iframe;
-    updateAudioUI(tile);
+    if (!window.mpegts) {
+      showError(tile, '播放器未加载，请刷新页面');
+      setLoader(tile, false);
+      return;
+    }
+    try {
+      const engine = window.mpegts.createPlayer(
+        { type: 'flv', isLive: true, url: src, cors: true },
+        { enableWorker: false, lazyLoad: false, enableStashBuffer: false }
+      );
+      tile.engine = engine;
+      engine.on(window.mpegts.Events.ERROR, (_type, detail) => {
+        if (tile.engine !== engine) return;
+        const tried = tile.retryCount || 0;
+        if (tried < 2) {
+          tile.retryCount = tried + 1;
+          // 流地址 token 可能单次有效，重试必须重新解析拿新地址
+          const switchProxy = tile.retryCount >= 2;
+          tile.preferProxy = switchProxy;
+          showError(tile, switchProxy ? '直连不稳定，切换代理线路…' : '连接中断，正在重试…');
+          clearTimeout(tile.retryTimer);
+          tile.retryTimer = setTimeout(() => {
+            if (tile.engine === engine) resolveTile(tile, true);
+          }, 1200);
+          return;
+        }
+        showError(tile, '播放中断：' + String(detail || '').slice(0, 80));
+        setLoader(tile, false);
+        setStatus(tile, '连接失败');
+      });
+      engine.on(window.mpegts.Events.LOADING_COMPLETE, () => {
+        if (tile.engine !== engine) return;
+        // 数据下载完不代表播完，等缓冲快播完再续播
+        scheduleResume(tile, engine, v);
+      });
+      engine.attachMediaElement(v);
+      engine.load();
+      safePlay(v, engine);
+    } catch (e) {
+      showError(tile, '播放失败：' + String(e.message || e).slice(0, 80));
+      setLoader(tile, false);
+    }
+  }
+
+  function togglePause(tile) {
+    const v = tile.video;
+    if (!v || !tile.ready) return;
+    if (v.paused) {
+      if (tile.engine && typeof tile.engine.unpause === 'function') tile.engine.unpause();
+      else v.play().catch(() => {});
+      tile.el.classList.remove('is-paused');
+    } else {
+      if (tile.engine && typeof tile.engine.pause === 'function') tile.engine.pause();
+      else v.pause();
+      tile.el.classList.add('is-paused');
+    }
+    const btn = $('[data-act="pause"]', tile.el);
+    if (btn) btn.title = v.paused ? '播放' : '暂停';
+  }
+
+  async function resolveTile(tile, refresh = false) {
+    clearTimeout(tile.retryTimer);
+    setStatus(tile, '解析中');
+    clearError(tile);
+    setLoader(tile, true);
+    const params = new URLSearchParams({ platform: tile.platform, room: tile.room });
+    if (tile.session) params.set('session', tile.session);
+    if (refresh) params.set('refresh', '1');
+    try {
+      const res = await fetch(`/api/resolve?${params}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (data.error) {
+        setStatus(tile, '不可用');
+        showError(tile, data.error);
+        setLoader(tile, false);
+        if (data.anchor_name) $('.anchor-name', tile.el).textContent = data.anchor_name;
+        return false;
+      }
+      // http 的 HLS 分片无法在 https 页面通过原生 video 播放，直接过滤掉
+      tile.streams = (data.streams || []).filter(s => !(s.type === 'hls' && s.url.startsWith('http://')));
+      if (data.anchor_name) $('.anchor-name', tile.el).textContent = data.anchor_name;
+      if (data.title) $('.room-name', tile.el).textContent = String(data.title).slice(0, 60);
+      tile.name = data.anchor_name || tile.name;
+      updateQualitySelect(tile);
+      const chosen = pickStream(tile);
+      if (chosen) loadStream(tile, chosen, Boolean(tile.preferProxy));
+      else { setStatus(tile, '无播放源'); showError(tile, '没有可用播放源'); setLoader(tile, false); }
+      return true;
+    } catch (e) {
+      setStatus(tile, '连接失败');
+      showError(tile, '无法连接解析服务：' + String(e.message || e).slice(0, 80));
+      setLoader(tile, false);
+      return false;
+    }
+  }
+
+  function renderStage(tile, refresh = false) {
+    const stage = $('.video-stage', tile.el);
+    if (!stage) return;
+    stopPlayer(tile);
+    tile.retryCount = 0;
+    tile.reloadCount = 0;
+    tile.preferProxy = false;
+    stage.innerHTML = `
+      <video playsinline webkit-playsinline muted></video>
+      <div class="video-loader" hidden><span class="loader"></span></div>`;
+    tile.video = $('video', stage);
+    setLoader(tile, true);
+    setStatus(tile, '解析中');
+    resolveTile(tile, refresh);
   }
 
   function createTileElement(tile) {
@@ -340,10 +572,12 @@
         <div class="status-badge"></div>
         <div class="tile-error" hidden></div>
         <div class="controls">
-          <button type="button" class="icon-control" data-act="refresh" title="刷新" aria-label="刷新">
-            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <button type="button" class="icon-control" data-act="pause" title="播放/暂停" aria-label="播放/暂停">
+            <svg class="icon-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
+            <svg class="icon-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
           </button>
           <button type="button" data-act="mute" class="primary-control" title="静音/开声">静音</button>
+          <select class="quality-select" aria-label="清晰度" disabled><option>等待解析</option></select>
           <button type="button" class="refresh-float" data-act="refresh">刷新</button>
           <button type="button" class="remove-float" data-act="remove">关闭</button>
           <span class="control-spacer"></span>
@@ -380,7 +614,7 @@
     DOM.grid.hidden = state.tiles.length === 0;
     DOM.empty.innerHTML = state.tiles.length ? '' : `
       <strong>监控室还没有直播</strong>
-      <span>点击右上角「添加直播」，粘贴直播链接、分享文案或房间号<br>斗鱼 / 虎牙可直接内嵌同屏播放；抖音 / 快手官方限制嵌入，点卡片内按钮或「打开原站 ↗」跳转观看</span>
+      <span>点击右上角「添加直播」，粘贴直播链接、分享文案或房间号<br>抖音 / 快手 / 斗鱼 / 虎牙均由后端解析直播流同屏播放，支持真实静音与独立调音</span>
       <div class="empty-actions">
         <button type="button" class="primary" data-empty="add">添加直播</button>
         <button type="button" data-empty="demo">载入示例（斗鱼 LOL 官方）</button>
@@ -404,8 +638,8 @@
         width: defaultTileWidth(),
         volume: 100,
         muted: false,
-        el: null,
-        frame: null,
+        el: null, video: null, engine: null,
+        streams: [], selected: null, ready: false, playing: false,
       };
       state.tiles.push(tile);
       DOM.grid.appendChild(createTileElement(tile));
@@ -438,6 +672,7 @@
   function removeTile(tile) {
     const i = state.tiles.indexOf(tile);
     if (i < 0) return;
+    stopPlayer(tile);
     tile.el.remove();
     state.tiles.splice(i, 1);
     autoPlace(!state.manualLayout);
@@ -500,25 +735,43 @@
       </div>`).join('');
   }
 
+  function syncTileMixerUI(tile) {
+    const row = DOM.mixerList.querySelector(`[data-mixer="${CSS.escape(tile.key)}"]`);
+    if (row) {
+      $('.mixer-range', row).value = tile.muted ? 0 : tile.volume;
+      $('.mixer-number', row).value = tile.muted ? 0 : tile.volume;
+      $('.mixer-mute', row).textContent = tile.muted ? '开声' : '静音';
+    }
+    const muteBtn = $('[data-act="mute"]', tile.el);
+    if (muteBtn) muteBtn.textContent = tile.muted ? '开声' : '静音';
+  }
+
   function setTileVolume(tile, value, fromMixer = false) {
     const v = clamp(Math.round(Number(value) || 0), 0, 100);
     tile.volume = v;
     tile.muted = v === 0;
-    // 只更新音频状态提示，绝不重建 iframe、不关闭画面
-    updateAudioUI(tile);
-    if (fromMixer) {
-      const row = DOM.mixerList.querySelector(`[data-mixer="${CSS.escape(tile.key)}"]`);
-      if (row) {
-        $('.mixer-range', row).value = tile.muted ? 0 : tile.volume;
-        $('.mixer-number', row).value = tile.muted ? 0 : tile.volume;
-        $('.mixer-mute', row).textContent = tile.muted ? '开声' : '静音';
-      }
+    applyAudio(tile);
+    if (fromMixer) syncTileMixerUI(tile);
+    persistRooms();
+  }
+
+  function toggleTileMute(tile) {
+    // 整体静音时点某一路“开声”，先恢复整体音量再开声
+    if (tile.muted && (state.masterMuted || state.masterVolume === 0)) {
+      state.masterMuted = false;
+      if (state.masterVolume === 0) state.masterVolume = 100;
+      updateMasterUI();
+      saveSettings();
+      state.tiles.forEach(applyAudio);
     }
+    tile.muted = !tile.muted;
+    applyAudio(tile);
+    syncTileMixerUI(tile);
     persistRooms();
   }
 
   function refreshAllStages() {
-    state.tiles.forEach(renderStage);
+    state.tiles.forEach(t => renderStage(t, true));
     toast('已刷新全部直播');
   }
 
@@ -581,21 +834,34 @@
     }
   });
 
-  /* ============ 调音交互 ============ */
-  // 内嵌官方页的音频由直播平台自身控制，浏览器不允许跨域静音 iframe 内的声音；
-  // 这里的音量/静音仅作状态标记，不会关闭或重载画面。
-  let audioHintShown = false;
-  function showAudioHint() {
-    if (audioHintShown) return;
-    audioHintShown = true;
-    toast('内嵌官方页的声音请在画面内官方播放器的音量处调节，本页静音不会关闭画面');
+  /* ============ 首次交互解锁声音 ============ */
+  let unlockTimer = 0;
+  function unlockAutoplay() {
+    if (state.autoplayUnlocked) return;
+    state.autoplayUnlocked = true;
+    state.tiles.forEach(tile => {
+      applyAudio(tile);
+      if (tile.video && tile.ready && tile.video.paused && !tile.el.classList.contains('is-paused')) {
+        safePlay(tile.video, tile.engine);
+      }
+    });
   }
+  function scheduleUnlock() {
+    if (state.autoplayUnlocked) return;
+    clearTimeout(unlockTimer);
+    // 延后到 click 之后执行，避免与暂停/静音按钮的点击逻辑冲突
+    unlockTimer = setTimeout(unlockAutoplay, 0);
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach(evt =>
+    window.addEventListener(evt, scheduleUnlock, { capture: true, passive: true })
+  );
+
+  /* ============ 调音交互 ============ */
   function applyMasterVolume(value) {
     state.masterVolume = clamp(Math.round(Number(value) || 0), 0, 100);
     state.masterMuted = false;
     updateMasterUI();
-    state.tiles.forEach(updateAudioUI);
-    showAudioHint();
+    state.tiles.forEach(applyAudio);
     saveSettings();
   }
   DOM.masterRange.addEventListener('input', () => applyMasterVolume(DOM.masterRange.value));
@@ -603,8 +869,7 @@
   DOM.masterMute.addEventListener('click', () => {
     state.masterMuted = !state.masterMuted;
     updateMasterUI();
-    state.tiles.forEach(updateAudioUI);
-    showAudioHint();
+    state.tiles.forEach(applyAudio);
     saveSettings();
   });
   DOM.mixerList.addEventListener('input', e => {
@@ -622,7 +887,7 @@
     if (!row || e.target.dataset.mact !== 'mute') return;
     const tile = state.tiles.find(t => t.key === row.dataset.mixer);
     if (!tile) return;
-    setTileVolume(tile, tile.muted ? 100 : 0, true);
+    toggleTileMute(tile);
   });
 
   /* ============ 画面调整交互 ============ */
@@ -673,19 +938,10 @@
     const tile = state.tiles.find(t => t.key === tileEl.dataset.key);
     if (!tile) return;
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'unmute') {
-      if (state.masterMuted || state.masterVolume === 0) {
-        state.masterMuted = false;
-        state.masterVolume = 100;
-        updateMasterUI();
-        saveSettings();
-      }
-      setTileVolume(tile, tile.volume || 100, true);
-      return;
-    }
-    if (act === 'refresh') { renderStage(tile); toast('已刷新该路'); return; }
+    if (act === 'refresh') { renderStage(tile, true); toast('已刷新该路'); return; }
     if (act === 'remove') { removeTile(tile); return; }
-    if (act === 'mute') { setTileVolume(tile, tile.muted ? 100 : 0, true); showAudioHint(); return; }
+    if (act === 'mute') { toggleTileMute(tile); return; }
+    if (act === 'pause') { togglePause(tile); return; }
     if (act === 'fullscreen') {
       if (document.fullscreenElement === tile.el) {
         document.exitFullscreen?.().catch(() => {});
@@ -694,6 +950,15 @@
         tile.el.requestFullscreen?.().catch(() => tile.el.classList.add('page-fullscreen'));
       }
     }
+  });
+  DOM.grid.addEventListener('change', e => {
+    const sel = e.target.closest('.quality-select');
+    if (!sel) return;
+    const tileEl = sel.closest('.tile');
+    const tile = state.tiles.find(t => t.key === tileEl.dataset.key);
+    if (!tile) return;
+    const stream = tile.streams[Number(sel.value)];
+    if (stream) { loadStream(tile, stream); toast('已切换清晰度'); }
   });
   DOM.grid.addEventListener('pointerover', e => {
     const wrap = e.target.closest('.video-wrap');
@@ -846,7 +1111,8 @@
           width: r.width || defaultTileWidth(),
           volume: clamp(Number(r.volume ?? 100), 0, 100),
           muted: Boolean(r.muted),
-          el: null, frame: null,
+          el: null, video: null, engine: null,
+          streams: [], selected: null, ready: false, playing: false,
         };
         state.tiles.push(tile);
         DOM.grid.appendChild(createTileElement(tile));

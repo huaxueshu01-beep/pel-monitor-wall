@@ -1,0 +1,6 @@
+httpx[http2]>=0.28.1
+h2>=4.1.0
+loguru>=0.7.3
+requests>=2.33.1
+Deprecated>=1.2.14,<3.0.0
+PyExecJS>=1.5.1

@@ -75,7 +75,7 @@
           <input id="master-number" type="number" min="0" max="100" step="1" value="100" aria-label="整体音量百分比">
           <button id="master-mute" type="button">全部开声</button>
         </div>
-        <p>内嵌的官方直播页由平台自身控制声音，本页无法跨域关闭其音频；此处音量仅作标记，不会关闭画面。如需静音，请在各画面内的官方播放器音量处调节。</p>
+        <p>直接控制每路直播的声音：静音只关声音、保留画面，也可以分别调节整体音量与每一路音量。</p>
       </div>
       <div id="mixerList" class="mixer-list"></div>
     </div>
@@ -103,6 +103,7 @@
     <a class="contact-link" href="mailto:kellyyang0704@163.com">反馈联系：kellyyang0704@163.com</a>
   </footer>
   <div id="toast" role="status" aria-live="polite"></div>
+  <script src="./vendor/mpegts.min.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
