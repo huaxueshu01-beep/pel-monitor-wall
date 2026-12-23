@@ -17,6 +17,9 @@
   const PLATFORM_SHORT = { douyin: '抖', douyu: '斗', huya: '虎', kuaishou: '快' };
   const GAP = 10;
   const MIN_WIDTH = 260;
+  const MIN_HEIGHT = 180;
+  const MAX_HEIGHT = 2400;
+  const TILEBAR_HEIGHT = 52;
   const MAX_HISTORY = 40;
 
   const STORE = {
@@ -96,6 +99,7 @@
     LS.set(STORE.rooms, state.tiles.map(t => ({
       key: t.key, platform: t.platform, room: t.room,
       name: t.name, x: t.x, y: t.y, width: t.width,
+      height: Number.isFinite(t.height) && t.height > 0 ? t.height : null,
       volume: t.volume, muted: t.muted, appUrl: t.appUrl || '',
     })));
   }
@@ -225,17 +229,28 @@
     return Math.max(MIN_WIDTH, (m.width - GAP * (state.columns - 1)) / state.columns);
   }
 
+  // 卡片总高度：手动拉过高度就用真实高度，否则按 16:9 由宽度推算
+  function tileHeight(tile) {
+    if (Number.isFinite(tile.height) && tile.height > 0) return tile.height;
+    return tile.width * 9 / 16 + TILEBAR_HEIGHT;
+  }
+
   function autoPlace(keepSizes = false) {
     const m = workspaceMetrics();
     const perRow = state.columns === 0 ? Math.max(1, Math.floor((m.width + GAP) / (560 + GAP))) : state.columns;
     const width = state.columns === 0 ? Math.min(560, m.width) : Math.max(MIN_WIDTH, (m.width - GAP * (perRow - 1)) / perRow);
+    const rowHeights = [];
     state.tiles.forEach((tile, i) => {
       const w = keepSizes ? clamp(tile.width || width, MIN_WIDTH, m.width) : width;
+      if (!keepSizes) tile.height = null;
+      tile.width = w;
       const col = i % perRow;
       const row = Math.floor(i / perRow);
-      tile.width = w;
       tile.x = col * (width + GAP);
-      tile.y = row * (w * 9 / 16 + 52 + GAP);
+      let y = 0;
+      for (let r = 0; r < row; r++) y += (rowHeights[r] || 0) + GAP;
+      tile.y = y;
+      rowHeights[row] = Math.max(rowHeights[row] || 0, tileHeight(tile));
       applyTileGeometry(tile);
     });
     if (!keepSizes) state.manualLayout = false;
@@ -247,6 +262,10 @@
     tile.el.style.setProperty('--tile-x', `${Math.round(tile.x)}px`);
     tile.el.style.setProperty('--tile-y', `${Math.round(tile.y)}px`);
     tile.el.style.width = `${Math.round(tile.width)}px`;
+    const free = Number.isFinite(tile.height) && tile.height > 0;
+    tile.el.classList.toggle('free-size', free);
+    if (free) tile.el.style.setProperty('--tile-h', `${Math.round(tile.height)}px`);
+    else tile.el.style.removeProperty('--tile-h');
   }
 
   function updateLayoutStatus() {
@@ -654,7 +673,7 @@
             <svg viewBox="0 0 24 24"><path d="M8 3H3v5M21 8V3h-5M3 16v5h5M16 21h5v-5"/></svg>
           </button>
         </div>
-        <button class="resize-handle" type="button" title="拖动调整大小" aria-label="拖动调整大小"></button>
+        <button class="resize-handle" type="button" title="拖动调整宽高（自由比例）" aria-label="拖动调整宽高"></button>
         <span class="size-label" hidden></span>
       </div>`;
     el.querySelector('.anchor-name').textContent = tile.name;
@@ -692,7 +711,7 @@
 
   function addRooms(inputs, options = {}) {
     const refs = Array.isArray(inputs) ? inputs : String(inputs).split(/[\s,，;；]+/);
-    const existingBottom = state.tiles.reduce((max, t) => Math.max(max, t.y + t.width * 9 / 16 + 52), 0);
+    const existingBottom = state.tiles.reduce((max, t) => Math.max(max, t.y + tileHeight(t)), 0);
     let added = 0;
     let failed = 0;
     for (const raw of refs) {
@@ -704,6 +723,7 @@
         ...ref,
         x: 0, y: 0,
         width: defaultTileWidth(),
+        height: null,
         volume: 100,
         muted: false,
         el: null, video: null, engine: null,
@@ -720,9 +740,11 @@
     if (added) {
       if (state.manualLayout) {
         // 手动布局下，新卡片放在现有卡片下方，不打断已有排布
-        state.tiles.slice(-added).forEach((t, idx) => {
+        let cursorY = existingBottom ? existingBottom + GAP : 0;
+        state.tiles.slice(-added).forEach(t => {
           t.x = 0;
-          t.y = existingBottom ? existingBottom + GAP + idx * (t.width * 9 / 16 + 52 + GAP) : 0;
+          t.y = cursorY;
+          cursorY += tileHeight(t) + GAP;
           applyTileGeometry(t);
         });
       } else {
@@ -1066,7 +1088,7 @@
     state.tiles.forEach(other => {
       if (other === tile) return;
       snapPointsX.push(other.x, other.x + other.width - tile.width, other.x + other.width + GAP);
-      snapPointsY.push(other.y, other.y + other.width * 9 / 16 + 52 + GAP);
+      snapPointsY.push(other.y, other.y + tileHeight(other) + GAP, other.y + tileHeight(other) - tileHeight(tile));
     });
     const SNAP = 12;
     const nearest = (val, points) => {
@@ -1118,15 +1140,19 @@
     tileEl.classList.add('resizing');
     const label = $('.size-label', tileEl);
     const startX = e.clientX;
+    const startY = e.clientY;
     const startWidth = tile.width;
-    const maxWidth = workspaceMetrics().width;
+    const startHeight = tileHeight(tile);
+    const m = workspaceMetrics();
+    const maxWidth = m.width;
+    const maxHeight = Math.max(MAX_HEIGHT, m.height);
     label.hidden = false;
     const showLabel = () => {
-      label.textContent = `${Math.round(tile.width)}×${Math.round(tile.width * 9 / 16)}`;
+      label.textContent = `${Math.round(tile.width)}×${Math.round(tileHeight(tile))}`;
     };
-    showLabel();
     const onMove = ev => {
       tile.width = clamp(startWidth + ev.clientX - startX, MIN_WIDTH, maxWidth);
+      tile.height = clamp(startHeight + ev.clientY - startY, MIN_HEIGHT, maxHeight);
       applyTileGeometry(tile);
       showLabel();
     };
@@ -1177,6 +1203,7 @@
           ...ref,
           x: 0, y: 0,
           width: r.width || defaultTileWidth(),
+          height: Number.isFinite(r.height) && r.height > 0 ? clamp(r.height, MIN_HEIGHT, MAX_HEIGHT) : null,
           volume: clamp(Number(r.volume ?? 100), 0, 100),
           muted: Boolean(r.muted),
           el: null, video: null, engine: null,

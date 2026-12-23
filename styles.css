@@ -203,6 +203,8 @@ header nav .panel-trigger[aria-expanded="true"] {
   transition: border-color .14s, background-color .18s;
 }
 .tile.resizing { outline: 1px solid var(--accent); }
+.tile.free-size { height: var(--tile-h); }
+.tile.free-size .video-wrap { flex: 1 1 auto; min-height: 0; aspect-ratio: auto; }
 .tile.reorder-source {
   z-index: 12;
   transform: translate(var(--reorder-x, 0px), var(--reorder-y, 0px));
@@ -393,7 +395,7 @@ header nav .panel-trigger[aria-expanded="true"] {
 /* 卡片全屏 */
 .tile:fullscreen, .tile.page-fullscreen {
   position: fixed; inset: 0; z-index: 40;
-  width: 100% !important; max-width: 100%; height: 100%;
+  width: 100% !important; max-width: 100%; height: 100% !important;
   border: 0; border-radius: 0; background: var(--video-bg);
 }
 .tile:fullscreen .tilebar, .tile.page-fullscreen .tilebar { flex: 0 0 52px; }
