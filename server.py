@@ -34,8 +34,10 @@ CACHE = {}
 # 部分平台(如斗鱼)的流地址 token 单次有效，缓存时间过长会导致复用到已失效地址
 CACHE_TTL = 5  # 秒
 CACHE_LOCK = threading.Lock()
-# 全局并发闸，避免多路同时解析导致限流
-SEMAPHORE = asyncio.Semaphore(3)
+# 全局并发闸，避免多路同时解析导致限流。
+# 注意：每个请求都在独立线程 + 独立 asyncio 事件循环里运行，
+# 不能跨事件循环复用 asyncio.Semaphore（唤醒会丢失导致请求永久挂起），这里用线程级信号量。
+RESOLVE_SEM = threading.BoundedSemaphore(4)
 
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -98,7 +100,8 @@ async def resolve_one(platform, room, session="", refresh=False, custom_url=""):
             if hit and hit[0] > now:
                 return hit[1]
 
-    async with SEMAPHORE:
+    await asyncio.to_thread(RESOLVE_SEM.acquire)
+    try:
         cls = PLATFORMS.get(platform)
         if not cls:
             return {"error": "不支持的平台", "platform": platform, "room": room}
@@ -154,6 +157,8 @@ async def resolve_one(platform, room, session="", refresh=False, custom_url=""):
         except Exception as e:
             msg = str(e) or type(e).__name__
             return {"error": msg[:200], "platform": platform, "room": room}
+    finally:
+        RESOLVE_SEM.release()
 
 
 def _extract_room_from_url(url):

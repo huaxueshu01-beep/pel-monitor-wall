@@ -539,6 +539,17 @@
     persistRooms();
   }
 
+  // 带超时的 fetch：后端解析偶尔卡住时不至于一直停在“解析中”
+  async function fetchWithTimeout(url, timeoutMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function expandTileShortLink(tile) {
     const shortUrl = tile.shortUrl
       || (tile.platform === 'douyin' && !/^\d{4,20}$/.test(tile.room) ? `https://v.douyin.com/${tile.room}/` : '');
@@ -547,7 +558,7 @@
     clearError(tile);
     setLoader(tile, true);
     try {
-      const res = await fetch(`/api/expand?url=${encodeURIComponent(shortUrl)}`, { cache: 'no-store' });
+      const res = await fetchWithTimeout(`/api/expand?url=${encodeURIComponent(shortUrl)}`, 15000);
       const data = await res.json();
       if (data.error || !data.platform || !data.room) {
         setStatus(tile, '短链失效');
@@ -558,8 +569,9 @@
       applyExpandedRef(tile, data);
       return true;
     } catch (e) {
+      const aborted = e && e.name === 'AbortError';
       setStatus(tile, '短链失效');
-      showError(tile, '短链展开失败：' + String(e.message || e).slice(0, 60));
+      showError(tile, aborted ? '短链展开超时，请点击刷新重试' : '短链展开失败：' + String(e.message || e).slice(0, 60));
       setLoader(tile, false);
       return false;
     }
@@ -582,7 +594,7 @@
     if (tile.appUrl) params.set('url', tile.appUrl);
     if (refresh) params.set('refresh', '1');
     try {
-      const res = await fetch(`/api/resolve?${params}`, { cache: 'no-store' });
+      const res = await fetchWithTimeout(`/api/resolve?${params}`, 25000);
       const data = await res.json();
       if (data.error) {
         setStatus(tile, '不可用');
@@ -610,8 +622,9 @@
       else { setStatus(tile, '无播放源'); showError(tile, '没有可用播放源'); setLoader(tile, false); }
       return true;
     } catch (e) {
+      const aborted = e && e.name === 'AbortError';
       setStatus(tile, '连接失败');
-      showError(tile, '无法连接解析服务：' + String(e.message || e).slice(0, 80));
+      showError(tile, aborted ? '解析超时，请点击刷新重试' : '无法连接解析服务：' + String(e.message || e).slice(0, 80));
       setLoader(tile, false);
       return false;
     }
